@@ -1,0 +1,11 @@
+dataset: heart failure clinical records, 299 rows, 13 columns
+target: DEATH_EVENT (96 positive, 32.1 percent)
+split: 80/20 stratified, seed 42 -> train 239, test 60
+clients: 3 federated shards of the training set
+centralised test accuracy: 0.8167
+federated average test accuracy: 0.8333
+majority baseline test accuracy: 0.6833
+federated ROC-AUC: 0.8626
+5-fold CV mean accuracy (centralised, train set): 0.8327
+per-client test accuracy: [0.85, 0.7167, 0.8167]
+DP trade-off (epsilon: mean accuracy): {5.0: 0.8333, 2.0: 0.8267, 1.0: 0.8233, 0.5: 0.7967}
