@@ -1,0 +1,11 @@
+feature,value,death_rate,n
+sex,0,0.3238,105
+sex,1,0.3196,194
+anaemia,0,0.2941,170
+anaemia,1,0.3566,129
+diabetes,0,0.3218,174
+diabetes,1,0.32,125
+high_blood_pressure,0,0.2938,194
+high_blood_pressure,1,0.3714,105
+smoking,0,0.3251,203
+smoking,1,0.3125,96

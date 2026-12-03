@@ -1,0 +1,14 @@
+column,unique_values
+age,47
+anaemia,2
+creatinine_phosphokinase,208
+diabetes,2
+ejection_fraction,17
+high_blood_pressure,2
+platelets,176
+serum_creatinine,40
+serum_sodium,27
+sex,2
+smoking,2
+time,148
+DEATH_EVENT,2

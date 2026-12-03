@@ -1,0 +1,6 @@
+model,roc_auc
+centralised,0.8588
+federated_avg,0.8626
+client_0,0.8447
+client_1,0.7214
+client_2,0.8716
