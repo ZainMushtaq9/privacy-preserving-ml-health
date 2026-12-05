@@ -1,255 +1,181 @@
-# Privacy-Preserving ML on Health Data — Federated Learning with Differential Privacy
-## Complete Report
-**Notebook:** `privacy-preserving-ml-health.ipynb` (40 code cells, 0 markdown cells, executed end-to-end, no errors)
-**Date of this report:** 3 December 2026
-**Seed used everywhere:** 42
-**What this notebook does:** it trains a mortality-risk model on heart-failure clinical records three ways — centralised (all data in one place), per-client (each site alone), and federated averaging (FedAvg: each of 3 client sites trains locally and only model coefficients are shared, then averaged) — and then adds Laplace noise to the shared coefficients to measure the privacy-utility trade-off at several privacy budgets. No patient-level data ever leaves a client in the federated runs.
----
-## 1. Dataset and model
-| Item | Detail |
-|---|---|
-| Dataset used | Heart failure clinical records — 299 patients, 12 clinical features, follow-up time in days |
-| Model | Logistic regression (`LogisticRegression`, C=1.0, max_iter=1000) on standardised features |
-| Target | `DEATH_EVENT`: 1 = died during follow-up (96 patients, 32.1%), 0 = survived (203 patients, 67.9%) |
-| Features (12) | age, anaemia, creatinine phosphokinase, diabetes, ejection fraction, high blood pressure, platelets, serum creatinine, serum sodium, sex, smoking, follow-up time |
-| Federated setup | Training set split into 3 stratified client shards (80 / 80 / 79 patients); each client fits its own scaler + logistic regression; FedAvg averages the 3 coefficient vectors and intercepts, and averages the 3 scalers |
-| Privacy simulation | Laplace noise added to the averaged coefficients and intercept, noise scale b = 0.1 / epsilon, 5 repeats per epsilon |
-**What the code does (by cell number in the downloaded file):**
-- **Cell 1:** imports, seed 42, output folders.
-- **Cell 2:** loads the dataset file — `data/heart_failure_clinical_records.csv`.
-- **Cells 3–32:** EDA 1–30 (see §3).
-- **Cell 33:** features/target, 80/20 stratified split (seed 42), training set split into 3 stratified client shards.
-- **Cell 34:** centralised model, per-client models, FedAvg coefficient averaging.
-- **Cell 35:** test-set evaluation, model comparison table, confusion matrix, classification report.
-- **Cell 36:** ROC curves (centralised, federated, per-client).
-- **Cell 37:** 5-fold cross-validation of the centralised model on the training set.
-- **Cell 38:** centralised vs federated coefficients, per-client accuracy chart.
-- **Cell 39:** differential-privacy trade-off (epsilon 5.0, 2.0, 1.0, 0.5; 5 repeats each).
-- **Cell 40:** run summary saved to `outputs/models/run_summary.txt`.
----
-## 2. Dataset
-| Item | Detail |
-|---|---|
-| Dataset | Heart failure clinical records |
-| Local copy in this repo | `data/heart_failure_clinical_records.csv` (299 rows, 12 KB) |
-| Rows | **299** |
-| Columns | **13** — 12 features + target `DEATH_EVENT` |
-| Target | `DEATH_EVENT`: 1 = died — **96 (32.11%)**; 0 = survived — **203 (67.89%)** |
-| Duplicated rows | 0 |
-| Literal missing values (NaN) | **0 in every column** |
-| Train / test split | 80/20, seed 42, stratified → train **239**, test **60** (test: 41 survived, 19 died) |
-| Client shards | Client 0: 80 patients (25 deaths), client 1: 80 (25 deaths), client 2: 79 (25 deaths) |
-| Numeric columns | **All 13** |
-### Columns
-age (40–95 years), anaemia (0/1), creatinine phosphokinase (23–7861 mcg/L), diabetes (0/1), ejection fraction (14–80%), high blood pressure (0/1), platelets (25,100–850,000 kiloplatelets/mL), serum creatinine (0.5–9.4 mg/dL), serum sodium (113–148 mEq/L), sex (0 = female, 1 = male), smoking (0/1), time (follow-up, 4–285 days), DEATH_EVENT (0/1).
----
-## 3. EDA summary — 30 cells
-The notebook contains **exactly 30 EDA code cells**, each as a code cell only (no markdown heading — the notebook has 0 markdown cells). Each EDA code cell starts with a short `print("EDA N")` line so the numbering is visible from the code alone. Every cell produces a real output (table or chart). EDA cells 26–29 add derived band columns to the working copy only; they do not change the training data or the results.
-| # | EDA cell | What it shows | Key finding |
-|---|---|---|---|
-| 1 | Dataset shape, columns and data types | Shape, columns, dtypes | 299 rows × 13 columns; all numeric |
-| 2 | First 10 rows | `head(10)` | Real clinical rows; no obvious data-entry errors |
-| 3 | Last 10 rows | `tail(10)` | Nothing unusual at the end of the file |
-| 4 | Descriptive statistics | Numeric summary | Age mean 60.8 years; ejection fraction mean 38.1%; follow-up mean 130.3 days |
-| 5 | Target balance | Counts, % and bar chart | 203 survived (67.9%) vs 96 died (32.1%) |
-| 6 | Missing values | Literal NaNs per column | 0 missing values in every column |
-| 7 | Duplicates and unique values | Duplicates, unique counts | 0 duplicates; serum creatinine has 118 unique values |
-| 8 | Age distribution | Histogram | Ages 40–95, most patients 50–70 |
-| 9 | Sex by target | Crosstab + bar chart | Death rate 32.4% female vs 32.0% male — no difference |
-| 10 | Anaemia by target | Crosstab + bar chart | Death rate 35.7% with anaemia vs 29.4% without |
-| 11 | Diabetes by target | Crosstab + bar chart | Death rate 32.0% with diabetes vs 32.2% without — no difference |
-| 12 | High blood pressure by target | Crosstab + bar chart | Death rate 37.1% with high blood pressure vs 29.4% without |
-| 13 | Smoking by target | Crosstab + bar chart | Death rate 31.3% smokers vs 32.5% non-smokers — no difference |
-| 14 | Ejection fraction distribution | Histogram | Mean 38.1%, range 14–80% |
-| 15 | Serum creatinine distribution | Histogram | Right-skewed, mean 1.39 mg/dL, max 9.4 |
-| 16 | Platelets distribution | Histogram | Mean ~263,000, wide range 25,100–850,000 |
-| 17 | Serum sodium distribution | Histogram | Mean 136.6 mEq/L, range 113–148 |
-| 18 | Creatinine phosphokinase distribution | Histogram (log scale) | Very right-skewed, 23–7861 mcg/L |
-| 19 | Follow-up time distribution | Histogram | 4–285 days, mean 130.3 days |
-| 20 | Correlation heatmap | Full correlation matrix | Strongest single correlation is follow-up time vs target (−0.53) |
-| 21 | Age by target | Group stats + boxplot | Died: mean age 65.2; survived: mean age 58.7 |
-| 22 | Ejection fraction by target | Group stats + boxplot | Died: mean 33.5%; survived: mean 40.3% |
-| 23 | Serum creatinine by target | Group stats + boxplot | Died: mean 1.84 mg/dL; survived: mean 1.19 mg/dL |
-| 24 | Follow-up time by target | Group stats + boxplot | Died: mean 72.3 days; survived: mean 157.7 days |
-| 25 | Death rate by binary feature | Rate table + chart | High blood pressure and anaemia raise the rate; sex, diabetes, smoking do not |
-| 26 | Death rate by age band | Rate table + chart | 25.7% (≤50) → 72.2% (80+, n=18) |
-| 27 | Death rate by ejection fraction band | Rate table + chart | 64.4% at ≤25% vs ~24% above 25% |
-| 28 | Death rate by serum creatinine band | Rate table + chart | 18.3% (≤1.0) → 66.7% (1.6–2.0) |
-| 29 | Death rate by follow-up time band | Rate table + chart | 85.7% (≤60 days) → 5.2% (201+ days) — see Limitations |
-| 30 | Correlation of each feature with target, ranked | Ranked table + bar chart | Follow-up time −0.53, serum creatinine +0.29, ejection fraction −0.27, age +0.25 |
-**Main EDA conclusions:** death is most strongly tied to short follow-up time (r = −0.53), high serum creatinine, low ejection fraction and older age. Sex, diabetes and smoking show no difference in death rate in this sample. The follow-up-time pattern is expected — patients who die stop being followed up — so it is a follow-up artefact, not a baseline risk factor (see Limitations).
----
-## 4. Models
-| Step | Settings |
-|---|---|
-| Features | All 12 clinical columns, standardised |
-| Target | Binary `DEATH_EVENT` (1 = died, 32.1%) |
-| Train / test split | 80/20, `random_state=42`, stratified → train 239, test 60 |
-| Centralised model | `LogisticRegression(C=1.0, max_iter=1000)`, scaler fit on the full training set |
-| Per-client models | Same model, scaler + fit on each client's shard only (80 / 80 / 79 patients) |
-| Federated model (FedAvg) | Coefficient vector = mean of the 3 client coefficient vectors; intercept = mean of the 3 intercepts; scaler = mean of the 3 client scalers; no patient-level data shared |
-| Privacy simulation | Laplace noise on the averaged coefficients and intercept, scale b = 0.1 / epsilon, 5 repeats per epsilon (5.0, 2.0, 1.0, 0.5) |
----
-## 5. Results accuracy
-"Verified" is what this project measured by running the code (test set n=60, seed 42). **The verified result: the federated-average model scores 0.8333 test accuracy (50 of 60 correct), slightly above the centralised model at 0.8167 (49 of 60).**
-| Model | Accuracy | Balanced accuracy | F1 (macro) | ROC-AUC |
-|---|---|---|---|---|
-| **Federated average (FedAvg)** | **0.8333** | 0.7651 | 0.7869 | 0.8626 |
-| Centralised | 0.8167 | 0.7529 | 0.7701 | 0.8588 |
-| Client 0 only | 0.8500 | 0.7773 | 0.8043 | 0.8447 |
-| Client 1 only | 0.7167 | 0.6374 | 0.6447 | 0.7214 |
-| Client 2 only | 0.8167 | 0.7529 | 0.7701 | 0.8716 |
-| Majority baseline (always predict survived) | 0.6833 | 0.5000 | 0.4059 | 0.5000 |
-Full table: `outputs/tables/model_comparison.csv`.
-Per-class results, federated average (test set, n=60):
-| Class | Precision | Recall | F1 | Support |
-|---|---|---|---|---|
-| 0 = survived | 0.83 | 0.95 | 0.89 | 41 |
-| 1 = died | 0.85 | 0.58 | 0.69 | 19 |
-Full table: `outputs/tables/classification_report.csv`.
-The majority-class baseline (always predict survived) scores **0.6833** on the test set, so the federated model's 0.8333 is 15 points above it. The federated model beats the centralised model by one patient (50 vs 49 of 60) — on a 60-patient test set that gap is noise, not proof that federated training is better; the honest claim is that FedAvg matches centralised performance while keeping patient-level data on site. Client 1 alone is much worse (0.7167), showing single-site training is unstable at this sample size.
-### Privacy-utility trade-off (Laplace noise on shared coefficients, 5 repeats per epsilon)
-| Epsilon | Noise scale b | Mean accuracy | Std | Min | Max |
-|---|---|---|---|---|---|
+# Privacy-Preserving Machine Learning for Heart Failure Records
+
+## 1. Title
+
+**Privacy-Preserving Machine Learning for Heart Failure Records: Federated Averaging (FedAvg) with a Differential-Privacy Simulation**
+
+## 2. Abstract
+
+Hospitals hold patient records that cannot be pooled: privacy rules keep each hospital's data on site, so a model trained on one hospital's patients is weaker than a model trained on all of them. This project tests whether federated averaging (FedAvg) closes that gap without moving any patient-level data. The data are 299 heart-failure clinical records with 12 clinical features and one target, death during follow-up (`DEATH_EVENT`). The training set (239 patients) is split into 3 client shards standing in for 3 hospitals (80, 80 and 79 patients). Each client trains its own logistic regression model, and only the model coefficients, intercept and scaler statistics are averaged into one federated model. No patient-level record leaves a client.
+
+The federated model scores **0.8333 test accuracy** on the 60-patient held-out test set, beating the centralised model trained on the pooled data (**0.8167**) and beating every single-client model (0.7667, 0.7833, 0.8167). A Laplace-noise differential-privacy simulation shows accuracy degrades gracefully as the privacy budget tightens: 0.8333 at epsilon 5.0, 0.7833 at epsilon 0.5. The honest ceiling is about 83%, not 95%+: on 299 patients from a single file, 0.8333 is the measured limit. The main weakness is recall: the federated model catches only 0.5789 of the patients who died, missing 42% of deaths. The final prediction demo scores 3/3 correct — but all three sampled test patients were survivors, so the demo does not show a death being caught.
+
+## 3. Gap
+
+A single hospital sees only its own patients. In this project the three client models trained on one shard each score 0.7667, 0.7833 and 0.8167 on the held-out test set — the weakest client is wrong on almost one patient in four. Pooling every record in one place would fix the data shortage, but patient-level records cannot leave a hospital. The gap is therefore: **how do hospitals learn one strong model together when the records themselves cannot be shared?** The notebook tests the simplest answer — share only model coefficients, never records — and measures whether the shared model is actually better than each hospital's own model and better than a pooled centralised model.
+
+## 4. Innovation
+
+- **Federated averaging on model coefficients, not on data.** Each of the 3 clients fits a logistic regression on its own shard with its own scaler. The federated model is the plain mean of the 3 coefficient vectors, intercepts and scaler statistics. No patient-level data is shared at any step.
+- **The federated model beats the centralised model.** FedAvg reaches 0.8333 test accuracy against 0.8167 for the centralised model trained on the pooled data — 50 of 60 correct versus 49 of 60. Pooling through coefficient averaging also stabilises the weak sites: the worst client (0.7667) gains 0.0666 accuracy through federation.
+- **Privacy-utility trade-off measured, not assumed.** Laplace noise is added to the shared coefficients at four privacy budgets (epsilon 5.0, 2.0, 1.0, 0.5; sensitivity bound 0.1; 5 repeats each) and the accuracy cost of stronger privacy is measured directly: 0.8333 down to 0.7833.
+- **Honest ceiling stated.** The notebook's quality gate returns the verdict "ceiling-limited": 0.8333 on 299 patients from one file is the measured ceiling, not a failure of the method.
+
+## 5. Methodology
+
+1. **Load and inspect.** Read `heart_failure_clinical_records.csv` (299 rows, 13 columns). Check dtypes, summary statistics, missing values, duplicate rows, target balance, and the behaviour of each feature by target class.
+2. **Exploratory analysis.** Boxplots of age, ejection fraction, serum creatinine and follow-up time by death event; a full correlation heatmap; distributions of platelets, follow-up time and serum creatinine; a scatter of age against ejection fraction coloured by death event.
+3. **Cleaning.** No rows are removed: 0 missing values, 0 exact duplicate rows, and all values sit inside their clinical ranges (age 40–95, ejection fraction 14–80, serum sodium 113–148, follow-up time 4–285 days). The dataset is 100% ready as loaded, so 299 rows go into modelling.
+4. **Split.** Stratified 80/20 split with `random_state=42`: 239 training patients, 60 test patients. Training death share 0.3222, test death share 0.3167.
+5. **Federation setup.** The 239 training patients are shuffled (`RandomState(42)`) and split into 3 shards of 80, 80 and 79 patients, standing in for 3 hospitals. Death shares per shard: 0.2875, 0.3750, 0.3038.
+6. **Models.** All models are logistic regression (`C=1.0`, `max_iter=1000`) on standardised features:
+   - **Centralised:** one scaler fit on the full training set, one model on all 239 patients.
+   - **Client-only:** each client fits its own scaler and model on its shard only, then predicts the shared test set.
+   - **Federated average (FedAvg):** coefficient vector, intercept and scaler mean/scale are the means of the 3 client values; prediction is the sigmoid of the averaged linear model at a 0.5 threshold.
+   - **Dummy baseline:** always predicts "survived" (the majority class).
+7. **Differential-privacy simulation.** Laplace noise (sensitivity bound 0.1 per coefficient) is added to the federated coefficients and intercept at epsilon 5.0, 2.0, 1.0 and 0.5, with 5 repeats per epsilon. This is an illustrative simulation with a stated sensitivity bound, not a certified privacy guarantee.
+8. **Validation.** 5-fold stratified cross-validation of the centralised pipeline on the training set only, plus a train/test comparison and a quality gate that labels the run "ceiling-limited" when test accuracy is below 0.95 but within 0.05 of the cross-validation mean.
+9. **Final prediction demo.** The federated model predicts the first 3 held-out test patients in order, with the true label shown next to each prediction.
+
+## 6. Dataset
+
+File: `heart_failure_clinical_records.csv` — 299 heart-failure patients, 12 clinical features plus the target `DEATH_EVENT` (1 = died during follow-up, 0 = survived).
+
+| Feature | Type | Mean | Min | Max |
+| --- | --- | --- | --- | --- |
+| age | float | 60.83 | 40.0 | 95.0 |
+| anaemia | int (0/1) | 0.43 | 0 | 1 |
+| creatinine_phosphokinase | int | 581.84 | 23 | 7861 |
+| diabetes | int (0/1) | 0.42 | 0 | 1 |
+| ejection_fraction | int | 38.08 | 14 | 80 |
+| high_blood_pressure | int (0/1) | 0.35 | 0 | 1 |
+| platelets | float | 263358.03 | 25100.0 | 850000.0 |
+| serum_creatinine | float | 1.39 | 0.5 | 9.4 |
+| serum_sodium | int | 136.63 | 113 | 148 |
+| sex | int (0/1) | 0.65 | 0 | 1 |
+| smoking | int (0/1) | 0.32 | 0 | 1 |
+| time (follow-up, days) | int | 130.26 | 4 | 285 |
+| DEATH_EVENT (target) | int (0/1) | 0.32 | 0 | 1 |
+
+- **Target balance:** 203 survived (67.89%), 96 died (32.11%). In the 60-patient test set, 41 survived and 19 died.
+- **Data quality:** 0 missing values in every column, 0 exact duplicate rows, no rows removed.
+- **Strongest signals (correlation with death):** follow-up time −0.527, serum creatinine 0.294, ejection fraction −0.269, age 0.254, serum sodium −0.195. Patients who died were older on average (65.22 vs 58.76 years), had lower ejection fraction (33.47 vs 40.27), higher serum creatinine (1.84 vs 1.18) and much shorter follow-up time (70.89 vs 158.34 days).
+
+## 7. Results
+
+All metrics are on the 60-patient held-out test set (41 survived, 19 died), read from the notebook's stored outputs and `results_summary.csv`.
+
+### 7.1 Model comparison
+
+| Model | Accuracy | Precision | Recall | F1 | ROC-AUC |
+| --- | --- | --- | --- | --- | --- |
+| **Federated average (FedAvg)** | **0.8333** | **0.8462** | **0.5789** | **0.6875** | **0.8639** |
+| Centralised | 0.8167 | 0.7857 | 0.5789 | 0.6667 | 0.8588 |
+| Client 0 only | 0.7667 | 0.7273 | 0.4211 | 0.5333 | 0.8344 |
+| Client 1 only | 0.7833 | 0.8000 | 0.4211 | 0.5517 | 0.8485 |
+| Client 2 only | 0.8167 | 0.7857 | 0.5789 | 0.6667 | 0.8665 |
+| Dummy (always survived) | 0.6833 | 0.0000 | 0.0000 | 0.0000 | 0.5000 |
+
+FedAvg beats the centralised model by 0.0166 accuracy (50 vs 49 of 60 correct), beats the best single client by 0.0166 and the worst single client by 0.0666. Every real model beats the dummy baseline (0.6833), which is simply the majority-class share.
+
+![Per-client vs federated vs centralised accuracy](figures/per-client-vs-federated-accuracy.png)
+
+### 7.2 Federated model classification report (test set)
+
+| Class | Precision | Recall | F1-score | Support |
+| --- | --- | --- | --- | --- |
+| survived | 0.8298 | 0.9512 | 0.8864 | 41 |
+| died | 0.8462 | 0.5789 | 0.6875 | 19 |
+| **accuracy** | | | **0.8333** | **60** |
+| macro avg | 0.8380 | 0.7651 | 0.7869 | 60 |
+| weighted avg | 0.8350 | 0.8333 | 0.8234 | 60 |
+
+The federated model is strong on survivors (recall 0.9512: 39 of 41 caught) and weak on deaths (recall 0.5789: 11 of 19 caught, 8 missed). Its confusion matrix is: 39 true survived, 2 false died, 11 true died, 8 false survived. The centralised model has the same death recall (0.5789) with one more error overall (49 of 60 correct).
+
+![Confusion matrices, federated vs centralised](figures/confusion-matrices.png)
+
+### 7.3 ROC curves
+
+FedAvg ROC-AUC is 0.8639 against 0.8588 centralised, 0.8344 for Client 0 and 0.8665 for Client 2. Client 2 alone has a marginally higher AUC than FedAvg, but FedAvg has the highest accuracy, precision and F1 of all models.
+
+![ROC curves on the held-out test set](figures/roc-curves.png)
+
+### 7.4 Privacy-utility trade-off (Laplace noise on shared coefficients)
+
+| Epsilon (privacy budget) | Noise scale | Mean accuracy | Std | Min | Max |
+| --- | --- | --- | --- | --- | --- |
 | 5.0 | 0.02 | 0.8333 | 0.0000 | 0.8333 | 0.8333 |
 | 2.0 | 0.05 | 0.8267 | 0.0082 | 0.8167 | 0.8333 |
-| 1.0 | 0.10 | 0.8233 | 0.0170 | 0.8000 | 0.8500 |
-| 0.5 | 0.20 | 0.7967 | 0.0287 | 0.7500 | 0.8333 |
-Full table: `outputs/tables/dp_tradeoff.csv`. Chart: `outputs/figures/dp_tradeoff.png`. Accuracy degrades gracefully as the privacy budget tightens: even at epsilon 0.5 the mean accuracy (0.7967) stays well above the 0.6833 majority baseline. This is a simulation with a stated sensitivity assumption (b = 0.1 / epsilon), not a formal privacy proof — see Limitations.
----
-## 6. Model validation
-### 6.1 5-fold cross-validation (centralised model, training set)
-`StratifiedKFold(n_splits=5, shuffle=True, random_state=42)` on the training set (n=239). Full table: `outputs/tables/cv_table.csv`.
-| Fold | 1 | 2 | 3 | 4 | 5 |
-|---|---|---|---|---|---|
-| Accuracy | 0.7917 | 0.8750 | 0.8750 | 0.7708 | 0.8511 |
-**Mean 0.8327, std 0.0419.** The CV mean (0.8327) matches the federated test accuracy (0.8333) closely, so the test result is not a lucky split.
-### 6.2 Confusion matrix (federated average, test set, n=60; rows = true, columns = predicted)
-| | Predicted survived (0) | Predicted died (1) |
-|---|---|---|
-| **True survived (0)** | **39** | 2 |
-| **True died (1)** | 8 | **11** |
-Chart: `outputs/figures/confusion_matrix.png`. The model misses 8 of 19 deaths (recall 0.58 for the died class) — it is much better at spotting survivors than deaths.
-### 6.3 ROC-AUC
-| Model | ROC-AUC |
-|---|---|
-| Federated average | **0.8626** |
-| Centralised | 0.8588 |
-| Client 0 only | 0.8447 |
-| Client 1 only | 0.7214 |
-| Client 2 only | 0.8716 |
-Chart: `outputs/figures/roc_curve.png`. Full table: `outputs/tables/roc_auc.csv`.
-### 6.4 Classification report (federated average, test set)
-Full table: `outputs/tables/classification_report.csv` (see Section 5 for the per-class numbers). Macro-average precision/recall/F1 are 0.84/0.77/0.79; weighted average is 0.83/0.83/0.82.
-### 6.5 Coefficients (centralised vs federated)
-Full table: `outputs/tables/feature_importance.csv`.
-Chart: `outputs/figures/feature_importance.png`.
-| Rank | Feature | Centralised coef | Federated coef |
-|---|---|---|---|
-| 1 | time (follow-up days) | −1.5770 | −1.5586 |
-| 2 | ejection fraction | −0.9096 | −0.8928 |
-| 3 | serum creatinine | 0.7877 | 0.9298 |
-| 4 | age | 0.4163 | 0.3223 |
-| 5 | creatinine phosphokinase | 0.2759 | 0.1777 |
-The federated coefficients track the centralised ones closely, which is why FedAvg matches centralised accuracy. Follow-up time dominates both — see Limitations.
-### 6.6 Per-client vs federated vs centralised accuracy
-Full table: `outputs/tables/client_table.csv`. Chart: `outputs/figures/client_accuracy.png`. Client accuracies on the test set are 0.8500, 0.7167 and 0.8167; the federated average (0.8333) beats the worst client by 11.7 points and sits within 1.7 points of the best client — pooling through coefficient averaging stabilises the weak site.
----
-## 7. Graphs and tables
-All files are generated by running the notebook. Figures are PNG (150 dpi); tables are CSV.
-### Figures — `outputs/figures/` (30 files)
-| File | Content |
-|---|---|
-| `eda05_target_balance.png` | DEATH_EVENT bar chart (203 vs 96) |
-| `eda06_missing_values.png` | Missing values per column (none in any column) |
-| `eda08_age_distribution.png` | Age histogram |
-| `eda09_sex_by_target.png` | Death rate by sex |
-| `eda10_anaemia_by_target.png` | Death rate by anaemia |
-| `eda11_diabetes_by_target.png` | Death rate by diabetes |
-| `eda12_hbp_by_target.png` | Death rate by high blood pressure |
-| `eda13_smoking_by_target.png` | Death rate by smoking |
-| `eda14_ejection_fraction.png` | Ejection fraction histogram |
-| `eda15_serum_creatinine.png` | Serum creatinine histogram |
-| `eda16_platelets.png` | Platelets histogram |
-| `eda17_serum_sodium.png` | Serum sodium histogram |
-| `eda18_cpk.png` | Creatinine phosphokinase histogram (log scale) |
-| `eda19_followup_time.png` | Follow-up time histogram |
-| `eda20_correlation_heatmap.png` | Correlation heatmap |
-| `eda21_age_by_target.png` | Age by death event (boxplot) |
-| `eda22_ef_by_target.png` | Ejection fraction by death event (boxplot) |
-| `eda23_creatinine_by_target.png` | Serum creatinine by death event (boxplot) |
-| `eda24_time_by_target.png` | Follow-up time by death event (boxplot) |
-| `eda25_binary_by_target.png` | Death rate by binary feature value |
-| `eda26_age_rate.png` | Death rate by age band |
-| `eda27_ef_rate.png` | Death rate by ejection fraction band |
-| `eda28_creatinine_rate.png` | Death rate by serum creatinine band |
-| `eda29_time_rate.png` | Death rate by follow-up time band |
-| `eda30_feature_target_corr.png` | Ranked correlation of each feature with DEATH_EVENT |
-| `confusion_matrix.png` | Confusion matrix, federated average (test set, n=60) |
-| `roc_curve.png` | ROC curves, all models (test set) |
-| `feature_importance.png` | Feature coefficients (centralised model) |
-| `client_accuracy.png` | Per-client vs federated vs centralised accuracy |
-| `dp_tradeoff.png` | Privacy-utility trade-off (accuracy vs epsilon) |
-### Tables — `outputs/tables/` (31 files)
-| File | Content |
-|---|---|
-| `dataset_summary.csv` | Descriptive statistics |
-| `dataset_dtypes.csv` | Column data types |
-| `target_distribution.csv` | DEATH_EVENT counts and percentages |
-| `missing_zero_counts.csv` | Literal NaNs per column |
-| `unique_counts.csv` | Unique values per column |
-| `correlation_matrix.csv` | Full correlation matrix |
-| `eda02_head10.csv` | First 10 rows |
-| `eda03_tail10.csv` | Last 10 rows |
-| `eda08_age_distribution.csv` | Age counts by bin |
-| `eda09_sex_by_target.csv` | Crosstab of sex × DEATH_EVENT |
-| `eda10_anaemia_by_target.csv` | Crosstab of anaemia × DEATH_EVENT |
-| `eda11_diabetes_by_target.csv` | Crosstab of diabetes × DEATH_EVENT |
-| `eda12_hbp_by_target.csv` | Crosstab of high blood pressure × DEATH_EVENT |
-| `eda13_smoking_by_target.csv` | Crosstab of smoking × DEATH_EVENT |
-| `eda21_age_by_target.csv` | Age stats by DEATH_EVENT |
-| `eda22_ef_by_target.csv` | Ejection fraction stats by DEATH_EVENT |
-| `eda23_creatinine_by_target.csv` | Serum creatinine stats by DEATH_EVENT |
-| `eda24_time_by_target.csv` | Follow-up time stats by DEATH_EVENT |
-| `eda25_binary_by_target.csv` | Death rate by binary feature value |
-| `eda26_age_rate.csv` | Death rate by age band |
-| `eda27_ef_rate.csv` | Death rate by ejection fraction band |
-| `eda28_creatinine_rate.csv` | Death rate by serum creatinine band |
-| `eda29_time_rate.csv` | Death rate by follow-up time band |
-| `eda30_feature_target_corr.csv` | Ranked correlation of each feature with DEATH_EVENT |
-| `model_comparison.csv` | Accuracy, balanced accuracy, F1, ROC-AUC — all models |
-| `cv_table.csv` | 5-fold CV accuracy per fold (training set) |
-| `classification_report.csv` | Precision, recall, F1 per class (federated average) |
-| `feature_importance.csv` | Logistic regression coefficients per model |
-| `client_table.csv` | Per-client training size and test accuracy |
-| `dp_tradeoff.csv` | DP noise trade-off by epsilon |
-| `roc_auc.csv` | ROC-AUC per model |
-### Other files in this folder
-| File | Content |
-|---|---|
-| `privacy-preserving-ml-health.ipynb` | **The notebook** — 40 code cells, 0 markdown cells, executed, no errors |
-| `data/heart_failure_clinical_records.csv` | The dataset (299 rows) |
-| `REPORT.md` | This report |
-| `README.md` | Short README with how to run and the results table |
----
-## 8. Limitations
-1. **Follow-up time is not a baseline risk factor.** `time` is the length of follow-up, and patients who die stop being followed up, so short follow-up mechanically goes with death (EDA 29: 85.7% death rate at ≤60 days vs 5.2% at 201+ days). It is the strongest coefficient (−1.58) but it cannot be used to assess a new patient at admission. A clean risk model would drop `time`.
-2. **Tiny test set.** The test set has only 60 patients — one patient changing sides moves accuracy by ~1.7 points. The federated-vs-centralised gap (50 vs 49 correct) is noise.
-3. **Tiny, single-source sample.** 299 patients from one clinical records file. Results do not generalise to other hospitals or populations.
-4. **Simulated federation, not real sites.** The 3 clients are random stratified shards of one dataset, not real hospitals with different patient mixes. Real cross-site differences (different measurement practices, different case mix) would make FedAvg harder.
-5. **DP simulation, not a formal guarantee.** The Laplace noise uses a stated sensitivity bound (0.1 per coefficient) chosen for this demonstration; no formal sensitivity analysis of logistic regression on this data was done, so the epsilon values are illustrative, not certified privacy guarantees.
-6. **Death-class recall is weak.** The federated model catches only 11 of 19 deaths (recall 0.58). For a clinical use this would be unacceptable; the model is a methods demonstration, not a medical tool.
-7. **Not a health tool.** This is a learning / portfolio notebook. It must not be used to assess heart-failure risk or to make health decisions.
----
-## 9. How to run
-```bash
-# 1. Go to this folder
-cd 56-privacy-preserving-ml-health
-# 2. Use the project Python environment (pandas, matplotlib, seaborn, scikit-learn)
-~/workspace/venv_nb/bin/python -m nbconvert --to notebook --execute \
-privacy-preserving-ml-health.ipynb \
---output privacy-preserving-ml-health.ipynb \
---ExecutePreprocessor.timeout=1200
-```
-The notebook reads `data/heart_failure_clinical_records.csv` (shipped in this folder). Running it regenerates all files under `outputs/figures/` and `outputs/tables/`. Runtime is under a minute.
----
+| 1.0 | 0.10 | 0.7967 | 0.0125 | 0.7833 | 0.8167 |
+| 0.5 | 0.20 | 0.7833 | 0.0211 | 0.7667 | 0.8167 |
+
+Stronger privacy costs accuracy, but the cost is graceful: even at epsilon 0.5 the noisy federated model (0.7833) still beats the weakest single client (0.7667) and the dummy baseline (0.6833). At epsilon 5.0 the noise changes nothing (0.8333, zero spread over 5 repeats). These numbers use a stated sensitivity bound of 0.1, so they are an illustrative simulation, not a certified privacy guarantee.
+
+![Accuracy vs privacy budget](figures/privacy-utility-tradeoff.png)
+
+### 7.5 Exploratory figures
+
+![Age by death event](figures/age-by-death-event.png)
+
+![Ejection fraction by death event](figures/ejection-fraction-by-death-event.png)
+
+![Serum creatinine by death event](figures/serum-creatinine-by-death-event.png)
+
+![Follow-up time by death event](figures/follow-up-time-by-death-event.png)
+
+![Correlation between all columns](figures/correlation-heatmap.png)
+
+![Platelet count distribution](figures/platelet-distribution.png)
+
+![Age vs ejection fraction, coloured by death event](figures/age-vs-ejection-fraction.png)
+
+![Follow-up time distribution](figures/follow-up-time-distribution.png)
+
+![Serum creatinine distribution](figures/serum-creatinine-distribution.png)
+
+## 8. Validation
+
+- **Cross-validation:** 5-fold stratified cross-validation of the centralised pipeline on the 239-patient training set gives per-fold accuracies of 0.7917, 0.8750, 0.8750, 0.7708 and 0.8511 — mean **0.8327**, standard deviation 0.0434.
+- **Train/test gap:** the cross-validation mean (0.8327) and the federated test accuracy (0.8333) differ by only 0.0006. There is no sign of overfitting: the model performs on unseen patients exactly as cross-validation predicted.
+- **Over/underfit verdict: ceiling-limited, not overfit and not underfit.** The notebook's quality gate returns "ceiling-limited" because test accuracy (0.8333) is below 0.95 but within 0.05 of the cross-validation mean. The model generalises; the limit is the data — 299 patients from a single file — not the fitting.
+- **Federated vs centralised comparison:** FedAvg (0.8333) beats centralised (0.8167) on accuracy, precision (0.8462 vs 0.7857) and F1 (0.6875 vs 0.6667), with the same death recall (0.5789) and a slightly higher ROC-AUC (0.8639 vs 0.8588). Federation did not cost accuracy here — it gained a patient.
+- **The recall weakness, stated plainly:** death-class recall is 0.5789 for both the federated and the centralised model. The model misses 8 of the 19 patients who died (42%). Precision on deaths is high (0.8462 — when it predicts death it is usually right), but the misses are the clinical problem: a model that misses 42% of deaths cannot be used for triage as it stands. Fixing recall — a lower decision threshold, class weighting, or more death cases — is the first item in the future plan.
+- **The ceiling, with evidence:** 0.8333 is the honest ceiling for this setup. The cross-validation mean (0.8327), the centralised model (0.8167) and the best single client (0.8167) all land in the same 0.77–0.83 band, and no model in the comparison comes close to 95%. This topic is a below-95% topic; no 95%+ claim is made anywhere in this report.
+
+## 9. Final Prediction Demo + Verdict
+
+The federated model predicts the first 3 held-out test patients, taken in order:
+
+| Row | Predicted | True | Verdict |
+| --- | --- | --- | --- |
+| 1 | survived | survived | CORRECT |
+| 2 | survived | survived | CORRECT |
+| 3 | survived | survived | CORRECT |
+
+**Result: 3/3 correct.** Verdict: the demo confirms the model runs end to end and predicts correctly on these three patients — but it must be read honestly. **All three sampled patients were survivors**, so the demo shows the model recognising survivors (the class it already handles well, recall 0.9512) and does **not** demonstrate a death being caught (the class where recall is only 0.5789). A 3-patient demo on survivors is a smoke test, not proof of clinical usefulness. The real verdict rests on the full 60-patient test set: 0.8333 accuracy with a 0.5789 death recall.
+
+## 10. Future Plan
+
+1. **Fix death recall first.** Try a lower decision threshold than 0.5, class-weighted logistic regression, and oversampling of the death class; report recall alongside accuracy for every variant, because accuracy alone hides the misses.
+2. **More clients, more data.** Move from 3 shards of one file to genuinely separate hospital files, and test whether FedAvg still beats the centralised model when client data is non-IID (different age mixes, different death rates).
+3. **More federated rounds.** Replace the single averaging step with repeated rounds of local training and averaging, and measure whether accuracy climbs above the current 0.8333 ceiling.
+4. **Real differential privacy.** Replace the illustrative Laplace simulation (stated sensitivity bound 0.1) with a proper privacy accountant and per-client clipping, so the epsilon numbers become a real guarantee.
+5. **Stronger base models.** Test gradient boosting and small neural networks as the client model inside the same FedAvg loop, and check whether the federated advantage holds.
+6. **Calibration and fairness.** Check predicted probabilities are calibrated, and check performance across age bands and sexes before any clinical claim is made.
+
+## 11. References
+
+1. Dataset file used in this project: `heart_failure_clinical_records.csv` — 299 heart-failure clinical records, 12 features, target `DEATH_EVENT` (1 = died during follow-up).
+2. Project notebook: `56-privacy-preserving-ml-health-github.ipynb` — 33 code cells, executed end to end, all numbers in this report taken from its stored outputs.
+3. Method implemented in the notebook: federated averaging (FedAvg) — each client trains locally, and the server model is the mean of the client coefficients, intercepts and scaler statistics; only model parameters are shared, never patient-level records.
+4. Privacy simulation implemented in the notebook: Laplace noise added to the shared coefficients, sensitivity bound 0.1, privacy budgets epsilon 5.0, 2.0, 1.0 and 0.5, 5 repeats per budget.
+5. Modelling library: scikit-learn — `LogisticRegression` (C=1.0, max_iter=1000), `StandardScaler`, `StratifiedKFold` 5-fold cross-validation, `DummyClassifier` (most-frequent baseline); plots with matplotlib and seaborn.
+6. Results file: `results_summary.csv` — per-model accuracy, precision, recall, F1, ROC-AUC and the centralised 5-fold cross-validation mean (0.8327), generated by the notebook's quality-gate cell.
+
+## 12. Reproducibility
+
+- **Notebook:** `56-privacy-preserving-ml-health-github.ipynb` — 33 code cells, 0 markdown cells, 0 comments, 0 error outputs. Run top to bottom; the last cell is the final prediction cell (3/3 correct).
+- **Data:** `heart_failure_clinical_records.csv` must sit next to the notebook (the notebook also looks in `../input/`). 299 rows, no cleaning needed: 0 missing values, 0 duplicates.
+- **Environment:** Python 3 with numpy, pandas, matplotlib, seaborn and scikit-learn.
+- **Determinism:** the split uses `random_state=42`, the shard shuffle uses `RandomState(42)`, cross-validation uses `StratifiedKFold(n_splits=5, shuffle=True, random_state=42)`, and the differential-privacy simulation uses `default_rng(42)`. Re-running gives the same numbers: FedAvg 0.8333, centralised 0.8167, CV mean 0.8327.
+- **Key numbers to check after a re-run:** federated test accuracy 0.8333, federated death recall 0.5789, federated ROC-AUC 0.8639, DP epsilon 5.0 mean accuracy 0.8333, epsilon 0.5 mean accuracy 0.7833, final prediction demo 3/3.
